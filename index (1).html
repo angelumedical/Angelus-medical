@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Angelus Medical</title>
+<meta name="theme-color" content="#0b7a63">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{--bg:#f3f6f5;--card:#fff;--txt:#14231f;--mut:#5d6f69;--line:#dbe5e1;--ac:#0b7a63;--acc:#fff;--bad:#b3261e;--warn:#8a5a00}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1715;--card:#18231f;--txt:#e6efec;--mut:#9db0a9;--line:#2b3b35;--ac:#35b598;--acc:#062019;--bad:#ff8a80;--warn:#f0c36a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.45 system-ui,sans-serif}
+header{padding:14px 16px;background:var(--ac);color:var(--acc)}header b{font-size:18px}header div{font-size:12px}
+main{padding:12px 12px 90px;max-width:640px;margin:auto}
+h2{font-size:16px;margin:16px 2px 8px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid .card{margin:0}.big{font-size:19px;font-weight:700}
+.ligne{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding:6px 0}.med[hidden]{display:none}.med{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding:4px 0}.med label{flex:1;margin:0}.med>input{width:72px}.mut{color:var(--mut);font-size:13px}.bad{color:var(--bad);font-weight:600}.warn{color:var(--warn);font-weight:600}
+button,input,select,textarea{font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--txt);padding:10px}
+button{cursor:pointer}.p{background:var(--ac);color:var(--acc);border-color:var(--ac);font-weight:600}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.w{width:100%}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line)}
+nav button{flex:1;border:0;border-radius:0;padding:12px 2px;font-size:12px;color:var(--mut)}nav button.on{color:var(--ac);font-weight:700;box-shadow:inset 0 3px var(--ac)}
+#modal{position:fixed;inset:0;background:#0008;display:none;align-items:flex-end;justify-content:center;z-index:5}
+#modal form{background:var(--card);width:100%;max-width:640px;max-height:90vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px}
+label.chk{display:flex;align-items:center;gap:10px;font-size:15px;color:var(--txt);padding:4px 0}label.chk input{width:22px;height:22px;margin:0}
+label{display:block;margin-top:10px;font-size:13px;color:var(--mut)}label>*{width:100%;margin-top:3px;color:var(--txt)}
+</style>
+</head>
+<body>
+<header><b>Angelus Medical</b><div id="etat">Démarrage…</div></header>
+<main id="app"></main>
+<nav id="nav" hidden></nav>
+<div id="modal"><form id="form"></form></div>
+<script type="module">
+const iso=d=>new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10);
+const today=()=>iso(new Date());
+const plus=n=>iso(new Date(Date.now()+n*864e5));
+const SDK='https://www.gstatic.com/firebasejs/12.19.0/';
+const COLS=['patients','consults','rdv','factures','paiements','produits','mouvements','ventes','labos','examens','depenses','retraits','rembours'];
+const NUM={produits:['qte'],factures:['paye'],retraits:['rendu']};
+const db=Object.fromEntries(COLS.map(c=>[c,[]])),shadow=Object.fromEntries(COLS.map(c=>[c,new Map()]));
+let F,base,auth,A,owner=false,pret=false,stops=[],attente={},erreur='';
+const plain=o=>JSON.parse(JSON.stringify(o));
+const stable=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.entries(x).sort()):x);
+// envoie uniquement ce qui a changé ; les quantités et paiements sont additionnés entre téléphones
+function save(){const lot=F.writeBatch(base);let n=0;
+for(const c of COLS){const vus=new Set();
+for(const r of db[c]){const k=String(r.id),now=plain(r),old=shadow[c].get(k);vus.add(k);
+if(!old){lot.set(F.doc(base,c,k),now);n++}else{const ch={};for(const f in now)if(stable(now[f])!==stable(old[f]))ch[f]=(NUM[c]||[]).includes(f)?F.increment(now[f]-old[f]):now[f];if(Object.keys(ch).length){lot.update(F.doc(base,c,k),ch);n++}}
+shadow[c].set(k,now)}
+for(const k of [...shadow[c].keys()])if(!vus.has(k)){lot.delete(F.doc(base,c,k));shadow[c].delete(k);n++}}
+if(n)lot.commit().catch(e=>{erreur='Une opération a été refusée ('+e.code+'). Vérifiez vos droits.';etat();draw()})}
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const $=i=>document.getElementById(i);
+const pat=id=>db.patients.find(p=>p.id===id)||{nom:'?'};
+const fmt=(n,d)=>Number(n).toLocaleString('fr-FR')+' '+d;
+const jour=s=>s?s.split('-').reverse().join('/'):'—';
+const sum=(a,d,f)=>a.filter(x=>x.dev===d).reduce((t,x)=>t+f(x),0);
+const money=(a,f)=>fmt(sum(a,'FC',f),'FC')+'<br>'+fmt(sum(a,'USD',f),'USD');
+let view='accueil',cur=null,q='',day=today(),ph='vente',lt='dem';
+const vj=d=>db.ventes.filter(v=>v.date===d),tv=v=>v.qte*v.pu;
+const ventes=d=>Object.values(vj(d).reduce((o,v)=>{(o[v.grp||v.id]=o[v.grp||v.id]||[]).push(v);return o},{}));
+const carte=(l,b='')=>`<div class="card">${l.map(v=>`<div class="ligne"><span><b>${esc(v.nom)}</b><div class="mut">${v.qte} × ${fmt(v.pu,v.dev)}</div></span><span>${fmt(tv(v),v.dev)}</span></div>`).join('')}<div class="ligne"><b>Total</b><b>${['FC','USD'].filter(d=>l.some(v=>v.dev===d)).map(d=>fmt(sum(l,d,tv),d)).join(' + ')}</b></div>${b}</div>`;
+const DEV=[['FC','Franc congolais (FC)'],['USD','Dollar (USD)']];
+const lignes=d=>{const fs=db.factures,pay=db.paiements.filter(p=>p.date===d),ids=new Set([...fs.filter(f=>f.date===d).map(f=>f.id),...pay.map(p=>p.fid)]);
+return fs.filter(f=>ids.has(f.id)).map(f=>({nom:pat(f.pid).nom,lib:f.libelle,dev:f.dev,neuf:f.date===d,date:f.date,montant:f.montant,recu:pay.filter(p=>p.fid===f.id).reduce((t,p)=>t+p.montant,0),reste:f.montant-db.paiements.filter(p=>p.fid===f.id&&p.date<=d).reduce((t,p)=>t+p.montant,0)}))};
+const bilan=d=>{const f=a=>a.filter(x=>x.date.startsWith(d));return ['FC','USD'].map(v=>{const e=sum(f(db.paiements),v,p=>p.montant)+sum(f(db.ventes),v,tv),x=sum(f(db.depenses),v,p=>p.montant),r=sum(f(db.retraits),v,p=>p.montant),b=sum(f(db.rembours),v,p=>p.montant);return {v,e,x,r,b,s:e+b-x-r}})};
+const lg=(d,k)=>bilan(d).map(o=>fmt(o[k],o.v)).join('<br>');
+const tuile=(t,v,c='')=>`<div class="card ${c}"><div class="mut">${t}</div><b>${v}</b></div>`;
+const tuiles=d=>`<div class="grid">${tuile('Encaissé',lg(d,'e'))}${tuile('Dépenses',lg(d,'x'))}${tuile('Retraits / dettes personnel',lg(d,'r'))}${tuile('Remboursé par le personnel',lg(d,'b'))}${tuile('Solde du jour',lg(d,'s'))}${tuile('Dettes des patients',money(db.factures,f=>f.montant-f.paye))}</div>`;
+const texte=d=>['RAPPORT FINANCIER DU '+jour(d),'',...lignes(d).map(r=>`${r.nom} | ${r.lib}${r.neuf?'':' (facture du '+jour(r.date)+')'} | montant ${fmt(r.montant,r.dev)} | reçu ${fmt(r.recu,r.dev)} | reste ${fmt(r.reste,r.dev)}`),'','Ventes pharmacie :',...vj(d).map(v=>`- ${v.nom} x ${v.qte} = ${fmt(tv(v),v.dev)}`),'','Dépenses :',...db.depenses.filter(x=>x.date===d).map(x=>`- ${x.libelle} : ${fmt(x.montant,x.dev)}`),'','Retraits / dettes du personnel :',...db.retraits.filter(x=>x.date===d).map(x=>`- ${x.nom} (${x.type}) : ${fmt(x.montant,x.dev)}`),'',...bilan(d).map(o=>`${o.v} : encaissé ${fmt(o.e,o.v)}, dépenses ${fmt(o.x,o.v)}, retraits/dettes ${fmt(o.r,o.v)}, remboursé ${fmt(o.b,o.v)}, solde ${fmt(o.s,o.v)}`)].join('\n');
+const PROPRIO=new Set(['retrait','rendre','annuler','produit','modif','examen','retirer','export']);
+const btn=(a,t,id,c='')=>PROPRIO.has(a)&&!owner?'':`<button type="button" class="${c}" data-a="${a}" data-id="${id??''}">${t}</button>`;
+const list=(a,f,vide)=>a.length?a.map(f).join(''):`<div class="card mut">${vide}</div>`;
+const alerte=p=>[p.qte<=p.min?'Stock faible':'',p.exp&&p.exp<=today()?'Périmé':p.exp&&p.exp<=plus(90)?'Expire bientôt':''].filter(Boolean).join(' · ');
+
+const fact=f=>{const r=f.montant-f.paye;return `<div class="card"><b>${esc(pat(f.pid).nom)}</b> — ${esc(f.libelle)}<div class="mut">${jour(f.date)} · ${fmt(f.montant,f.dev)}</div>${r>0?`<div class="bad">Reste ${fmt(r,f.dev)}</div><div class="row">${btn('payer','Encaisser',f.id)}</div>`:'<div class="mut">✓ Payé</div>'}</div>`};
+const labo=l=>{const li=l.lignes;return `<div class="card"><b>${esc(pat(l.pid).nom)}</b><div>Âge : ${esc(pat(l.pid).age)||'—'} ans · Sexe : ${esc(pat(l.pid).sexe)||'—'}</div><div class="mut">${jour(l.date)}</div>${li.map(e=>`<div class="ligne"><span>${esc(e.nom)}</span><span>${e.prix?fmt(e.prix,e.dev):'—'}</span></div>`).join('')}<div class="ligne"><b>Total (${li.length} examen${li.length>1?'s':''})</b><b>${['FC','USD'].filter(v=>li.some(e=>e.dev===v)).map(v=>fmt(sum(li,v,e=>e.prix),v)).join(' + ')}</b></div></div>`};
+
+const views={
+accueil(){const t=today(),m=owner?t.slice(0,7):t,quand=owner?'mois':'jour',mois=new Date().toLocaleDateString('fr-FR',{month:'long',year:'numeric'}),dus=db.retraits.filter(r=>r.type==='Dette'&&r.montant>r.rendu),rm=db.retraits.filter(r=>r.date.startsWith(m));
+return `${erreur?`<div class="card bad">${esc(erreur)}</div>`:''}<h2>${owner?mois[0].toUpperCase()+mois.slice(1):"Aujourd'hui, "+jour(t)}</h2>
+<div class="card"><div class="mut">${owner?'Solde principal (mois)':'Solde du jour'}</div><div class="big">${lg(m,'s')}</div></div>
+<div class="card"><div class="mut">Dépenses (${quand})</div><div class="big">${lg(m,'x')}</div></div>
+<div class="card"><div class="mut">Retraits et dettes du personnel (${quand})</div><div class="big">${lg(m,'r')}</div></div>
+<div class="row">${btn('depense','+ Dépense')}${btn('retrait','+ Retrait / dette',null,'p')}</div>
+<h2>Dettes du personnel à rembourser</h2>${list(dus,r=>`<div class="card"><b>${esc(r.nom)}</b><div class="mut">${jour(r.date)}${r.motif?' · '+esc(r.motif):''}</div><div class="bad">Reste ${fmt(r.montant-r.rendu,r.dev)}</div><div class="row">${btn('rendre','Rembourser',r.id)}</div></div>`,'Aucune dette')}
+<h2>Retraits et dettes du ${quand}</h2>${list(rm.slice().reverse(),r=>`<div class="card">${jour(r.date)} · <b>${esc(r.nom)}</b> · ${esc(r.type)} · ${fmt(r.montant,r.dev)}</div>`,'Aucun')}`},
+rapport(){if(!owner)day=today();const l=lignes(day),x=db.depenses.filter(x=>x.date===day);return `<h2>Rapport financier</h2>${owner?`<input id="day" type="date" class="w" aria-label="Date du rapport" value="${day}">`:''}<div style="margin-top:8px">${tuiles(day)}</div><h2>Recettes du ${jour(day)}</h2>${list(l,r=>`<div class="card"><b>${esc(r.nom)}</b><div>${esc(r.lib)}${r.neuf?'':` <span class="mut">(facture du ${jour(r.date)})</span>`}</div><div class="mut">${jour(day)} · Montant ${fmt(r.montant,r.dev)}</div>Reçu <b>${fmt(r.recu,r.dev)}</b>${r.reste>0?` · <span class="bad">Reste ${fmt(r.reste,r.dev)}</span>`:''}</div>`,'Aucune recette ce jour')}<h2>Ventes pharmacie</h2>${list(ventes(day),l=>carte(l),'Aucune vente ce jour')}<div class="card"><div class="mut">Total pharmacie</div><b>${money(vj(day),tv)}</b></div><h2>Dépenses</h2>${list(x,x=>`<div class="card">${esc(x.libelle)} — <b>${fmt(x.montant,x.dev)}</b></div>`,'Aucune dépense ce jour')}<div class="row">${btn('copier','Copier le rapport',null,'p w')}</div>${owner?`<h2>Résumé du mois ${jour(day.slice(0,7))}</h2><div class="card">Recettes :<br><b>${lg(day.slice(0,7),'e')}</b><br>Dépenses :<br><b>${lg(day.slice(0,7),'x')}</b><br>Consultations : <b>${db.consults.filter(c=>c.date.startsWith(day.slice(0,7))).length}</b></div><h2>Sauvegarde</h2><div class="row">${btn('export','Copier la sauvegarde')}</div>`:''}`},
+patients(){if(cur){const p=pat(cur),own=a=>a.filter(x=>x.pid===cur).slice().reverse();
+return `<div class="row">${btn('back','← Liste')}</div><h2>${esc(p.nom)}</h2><div class="card">${esc(p.sexe)} · ${esc(p.age)} ans · ${esc(p.tel)||'sans téléphone'}<div>Symptômes : ${esc(p.sympt)||'—'}</div><div class="${p.allerg?'bad':''}">Allergies : ${esc(p.allerg)||'—'}</div><div>Antécédents : ${esc(p.antec)||'—'}</div><div>Traitement : ${esc(p.traitement)||'—'}</div>${p.note?`<div class="mut">Ancienne remarque : ${esc(p.note)}</div>`:''}<div class="row">${btn('sympt','Modifier la fiche médicale',cur)}</div></div>
+<div class="grid">${btn('consult','+ Consultation',cur,'p')}${btn('labo','+ Examen',cur)}${btn('facture','+ Facture',cur)}${btn('rdv','+ Rendez-vous',cur)}</div>
+<h2>Rendez-vous</h2>${list(own(db.rdv),r=>`<div class="card"><b>${jour(r.date)}</b> · ${esc(r.motif)}</div>`,'Aucun rendez-vous')}<h2>Consultations</h2>${list(own(db.consults),c=>`<div class="card"><b>${jour(c.date)}</b> — ${esc(c.motif)}<div>Diagnostic : ${esc(c.diag)||'—'}</div><div class="mut">Traitement : ${esc(c.trait)||'—'}</div></div>`,'Aucune consultation')}
+<h2>Laboratoire</h2>${list(own(db.labos),labo,'Aucun examen')}<h2>Factures</h2>${list(own(db.factures),fact,'Aucune facture')}`}
+return `<div class="row">${btn('patient','+ Nouveau patient',null,'p w')}</div><input id="q" class="w" style="margin:8px 0" placeholder="Rechercher un patient" value="${esc(q)}"><div id="res">${results()}</div>`},
+caisse(){return `<div class="row">${btn('facture','+ Nouvelle facture',null,'p')}${btn('depense','+ Dépense')}</div><h2>Factures</h2>${list(db.factures.slice().reverse(),fact,'Aucune facture')}`},
+pharmacie(){const t=today(),tab=(k,l)=>btn('ph',l,k,ph===k?'p':'');
+const head=`<div class="grid">${tab('vente','Vente du jour')}${tab('meds','Médicaments')}</div>`;
+if(ph==='vente')return `${head}<div class="row">${btn('vente','+ Nouvelle vente',null,'p w')}</div><div class="card" style="margin-top:8px"><div class="mut">TOTAL des ventes du ${jour(t)}</div><div class="big">${money(vj(t),tv)}</div></div>${list(ventes(t).reverse(),l=>carte(l,`<div class="row">${btn('annuler','Annuler la vente',l[0].id)}</div>`),'Aucune vente aujourd\'hui')}`;
+return `${head}<div class="row">${btn('produit','+ Nouveau médicament',null,'p w')}</div><h2>Liste et prix</h2>${list(db.produits,p=>`<div class="card"><b>${esc(p.nom)}</b><div>Prix : <b>${p.prix>0?fmt(p.prix,p.dev):'non défini'}</b></div><div>Stock : <b>${p.qte}</b> <span class="mut">· expire le ${jour(p.exp)}</span></div><div class="warn">${alerte(p)}</div><div class="row">${btn('modif','Modifier',p.id)}${btn('entree','Entrée',p.id)}${btn('sortie','Sortie',p.id)}</div></div>`,'Liste vide')}
+<h2>Derniers mouvements</h2>${list(db.mouvements.slice(-10).reverse(),m=>`<div class="card">${jour(m.date)} · ${esc(m.type)} de ${m.qte} — ${esc(m.nom)}</div>`,'Aucun mouvement')}`},
+labo(){const tab=(k,l)=>btn('lt',l,k,lt===k?'p':''),head=`<div class="grid">${tab('dem','Demandes')}${tab('cat','Examens et prix')}</div>`;
+if(lt==='cat')return `${head}<div class="row">${btn('examen','+ Nouvel examen',null,'p w')}</div><h2>Liste et prix</h2>${list(db.examens,e=>`<div class="card"><b>${esc(e.nom)}</b><div>Prix : <b>${fmt(e.prix,e.dev)}</b></div><div class="row">${btn('examen','Modifier',e.id)}${btn('retirer','Retirer',e.id)}</div></div>`,'Liste vide')}`;
+return `${head}<div class="row">${btn('labo','+ Demande d\'examen',null,'p w')}</div><h2>Examens</h2>${list(db.labos.slice().reverse(),labo,'Aucun examen')}`}
+};
+function results(){return list(db.patients.filter(p=>p.nom.toLowerCase().includes(q.toLowerCase())),p=>`<div class="card" data-a="open" data-id="${p.id}" role="button" tabindex="0"><b>${esc(p.nom)}</b><div class="mut">${esc(p.sexe)} · ${esc(p.age)} ans · ${esc(p.tel)||'sans téléphone'}</div></div>`,'Aucun patient')}
+function draw(){$('app').innerHTML=views[view]();$('nav').innerHTML=[['accueil','Accueil'],['rapport','Rapport'],['patients','Patients'],['caisse','Caisse'],['pharmacie','Pharmacie'],['labo','Labo']].map(([k,t])=>`<button data-a="nav" data-id="${k}" class="${k===view?'on':''}">${t}</button>`).join('')}
+
+let submit=null;
+let examCat=[],medCat=[];
+function total(){const f=$('form');if(f.ex0&&$('tot')){const l=examCat.filter((e,i)=>f['ex'+i].checked);$('tot').textContent='Total : '+(['FC','USD'].filter(v=>l.some(e=>e.dev===v)).map(v=>fmt(sum(l,v,e=>e.prix),v)).join(' + ')||'0 FC');return}
+if(f.mc0&&$('tot')){const l=medCat.map((p,i)=>({dev:p.dev,m:f['mc'+i].checked?p.prix*(+f['mq'+i].value||0):0})).filter(c=>c.m);$('tot').textContent='Total : '+(['FC','USD'].filter(v=>l.some(c=>c.dev===v)).map(v=>fmt(sum(l,v,c=>c.m),v)).join(' + ')||'0 FC')}}
+$('form').addEventListener('input',e=>{const f=$('form');if(e.target.name==='nom'&&f.sexe){const p=db.patients.find(p=>p.nom.toLowerCase()===e.target.value.trim().toLowerCase());if(p){f.age.value=p.age;f.sexe.value=p.sexe}}});
+const simple=t=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+$('form').addEventListener('input',e=>{if(e.target.id!=='cherche')return;const t=simple(e.target.value);let n=0;$('form').querySelectorAll('.med').forEach((r,i)=>{const ok=simple(medCat[i].nom).includes(t);if(ok)n++;r.hidden=!ok&&!$('form')['mc'+i].checked});$('rien').hidden=n>0});
+$('form').addEventListener('keydown',e=>{if(e.target.id==='cherche'&&e.key==='Enter')e.preventDefault()});
+$('form').addEventListener('input',total);$('form').addEventListener('change',total);
+const close=()=>{$('modal').style.display='none';submit=null};
+function ask(title,fields,ok){
+$('form').innerHTML=`<b>${title}</b>`+fields.map(([k,l,type='text',v='',opt])=>type==='meds'?`<label>Nom du médicament<input id="cherche" type="search" autocomplete="off" placeholder="Écrivez le nom" enterkeyhint="search"></label><div class="mut" style="margin-top:10px">${l}</div><div class="warn" id="rien" hidden>Introuvable, sans prix ou sans stock. Vérifiez dans « Médicaments ».</div>`+opt.map((p,i)=>`<div class="med"><label class="chk"><input type="checkbox" name="mc${i}">${esc(p.nom)} — ${fmt(p.prix,p.dev)}</label><input type="number" name="mq${i}" value="1" min="1" step="1" inputmode="numeric" aria-label="Quantité de ${esc(p.nom)}"></div>`).join(''):type==='checks'?`<div class="mut" style="margin-top:10px">${l}</div>`+opt.map((o,i)=>`<label class="chk"><input type="checkbox" name="${k}${i}" value="${esc(o)}">${esc(o)}</label>`).join(''):`<label>${l}${type==='select'?`<select name="${k}">${opt.map(([a,b])=>`<option value="${esc(a)}">${esc(b)}</option>`).join('')}</select>`:type==='area'?`<textarea name="${k}" rows="3">${esc(v)}</textarea>`:`<input name="${k}" type="${type}" ${type==='patient'?'list="noms" autocomplete="off"':''} value="${esc(v)}" ${type==='number'?'min="0" step="any" inputmode="decimal"':''}>`}</label>`).join('')+`<datalist id="noms">${db.patients.map(p=>`<option value="${esc(p.nom)}">`).join('')}</datalist><div id="err" class="bad"></div><div class="row"><button class="p">Enregistrer</button>${btn('close','Annuler')}</div>`;
+$('modal').style.display='flex';submit=ok}
+$('form').addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData($('form')));const err=submit&&submit(d);if(err){$('err').textContent=err;return}close();save();draw()});
+const LIB=['Consultation','Labo','Soins','Autres'];
+const who=x=>x?[]:[['nom','Nom du patient','patient'],['age','Âge','number'],['sexe','Sexe','select','',[['','— Choisir —'],['F','Femme'],['M','Homme']]]];
+const trouve=d=>db.patients.find(p=>p.nom.trim().toLowerCase()===d.nom.trim().toLowerCase()&&p.sexe===d.sexe&&(!p.age||!d.age||String(p.age)===d.age));
+let dernier=0;
+const id=()=>dernier=Math.max(dernier+1,Date.now()*1000+Math.floor(Math.random()*1000));
+
+document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el)return;const a=el.dataset.a,x=Number(el.dataset.id)||null;
+const verif=d=>x?'':!d.nom.trim()||!d.sexe?'Nom et sexe obligatoires.':!trouve(d)&&!d.age?'Âge obligatoire.':'';
+const patientDe=d=>{if(x)return x;let p=trouve(d);if(!p){p={id:id(),nom:d.nom.trim(),age:d.age,sexe:d.sexe,tel:''};db.patients.push(p)}else if(!p.age)p.age=d.age;return p.id};
+if(PROPRIO.has(a)&&!owner)return;
+if(a==='deconnexion'){ask('Se déconnecter ? Il faudra internet pour se reconnecter.',[],()=>{setTimeout(()=>A.signOut(auth))});return}
+if(a==='nav'){view=el.dataset.id;cur=null;draw();scrollTo(0,0)}
+else if(a==='open'){cur=x;draw();scrollTo(0,0)}
+else if(a==='back'){cur=null;draw()}
+else if(a==='close')close();
+else if(a==='patient')ask('Nouveau patient',[['nom','Nom complet'],['sexe','Sexe','select','',[['F','Femme'],['M','Homme']]],['age','Âge','number'],['tel','Numéro de téléphone','tel'],['sympt','Symptômes','area'],['allerg','Allergies'],['antec','Antécédents','area'],['traitement','Traitement','area']],d=>{if(!d.nom.trim())return 'Le nom est obligatoire.';const i=id();db.patients.push({...d,id:i});cur=i});
+else if(a==='sympt'){const p=pat(x);ask('Fiche médicale',[['sympt','Symptômes','area',p.sympt||''],['allerg','Allergies','text',p.allerg||''],['antec','Antécédents','area',p.antec||''],['traitement','Traitement','area',p.traitement||'']],d=>{Object.assign(p,d)})}
+else if(a==='consult')ask('Consultation',[['motif','Motif'],['diag','Diagnostic'],['trait','Traitement','area']],d=>{if(!d.motif.trim())return 'Indiquez le motif.';db.consults.push({...d,id:id(),pid:x,date:today()})});
+else if(a==='rdv')ask('Rendez-vous',[['date','Date','date',plus(7)],['motif','Motif']],d=>{if(!d.date)return 'Choisissez une date.';db.rdv.push({...d,id:id(),pid:x})});
+else if(a==='labo'){const cat=db.examens.slice();if(!cat.length){ask('Ajoutez d\'abord des examens dans « Examens et prix »',[],()=>{});return}
+ask('Demande d\'examen',[...who(x),['ex','Cochez les examens','checks','',cat.map(e=>e.nom+' — '+fmt(e.prix,e.dev))],['pay','Paiement','select','',[['non','À payer plus tard'],['oui','Payé en totalité maintenant']]]],d=>{const ch=cat.filter((e,i)=>d['ex'+i]),bad=verif(d)||(ch.length?'':'Cochez au moins un examen.');if(bad)return bad;const p=patientDe(d);
+db.labos.push({id:id(),pid:p,date:today(),lignes:ch.map(e=>({nom:e.nom,prix:e.prix,dev:e.dev}))});
+['FC','USD'].forEach(v=>{const l=ch.filter(e=>e.dev===v);if(!l.length)return;const m=l.reduce((t,e)=>t+e.prix,0),recu=d.pay==='oui'?m:0,i=id();db.factures.push({id:i,pid:p,date:today(),libelle:'Labo : '+l.map(e=>e.nom).join(', '),montant:m,paye:recu,dev:v});if(recu)db.paiements.push({id:id(),fid:i,date:today(),montant:recu,dev:v})})});
+$('err').insertAdjacentHTML('beforebegin','<div class="card big" id="tot" style="margin-top:10px"></div>');examCat=cat;total()}
+else if(a==='lt'){lt=el.dataset.id;draw()}
+else if(a==='examen'){const e=db.examens.find(e=>e.id===x)||{};ask(x?'Modifier l\'examen':'Nouvel examen',[['nom','Nom de l\'examen','text',e.nom||''],['prix','Prix','number',e.prix||''],['dev','Monnaie','select','',e.dev==='USD'?[DEV[1],DEV[0]]:DEV]],d=>{if(!d.nom.trim()||!(+d.prix>0))return 'Nom et prix obligatoires.';const v={nom:d.nom.trim(),prix:+d.prix,dev:d.dev};x?Object.assign(e,v):db.examens.push({...v,id:id()})})}
+else if(a==='retirer'){const e=db.examens.find(e=>e.id===x);ask('Retirer « '+esc(e.nom)+' » de la liste ? Touchez Enregistrer pour confirmer.',[],()=>{db.examens=db.examens.filter(y=>y!==e)})}
+else if(a==='facture')ask('Nouvelle facture',[...who(x),['lb','Libellé (cochez une ou plusieurs cases)','checks','',LIB],['autre','Préciser « Autres » (facultatif)'],['montant','Montant','number'],['dev','Monnaie','select','',[['FC','Franc congolais (FC)'],['USD','Dollar (USD)']]],['paye','Montant payé maintenant','number','0']],d=>{const m=+d.montant,p=+d.paye;const libelle=LIB.filter((o,i)=>d['lb'+i]).map(o=>o==='Autres'&&d.autre.trim()?d.autre.trim():o).join(', ');if(!libelle)return 'Cochez au moins un libellé.';const bad=verif(d);if(bad)return bad;if(!(m>0))return 'Montant obligatoire.';if(p<0||p>m)return 'Le paiement doit être entre 0 et le montant.';const i=id();db.factures.push({id:i,pid:patientDe(d),date:today(),libelle,montant:m,paye:p,dev:d.dev});if(p)db.paiements.push({id:id(),fid:i,date:today(),montant:p,dev:d.dev})});
+else if(a==='payer'){const f=db.factures.find(f=>f.id===x),r=f.montant-f.paye;ask('Encaisser ('+f.dev+')',[['m','Montant reçu','number',r]],d=>{const m=+d.m;if(!(m>0)||m>r)return 'Montant entre 0 et '+fmt(r,f.dev)+'.';f.paye+=m;db.paiements.push({id:id(),fid:f.id,date:today(),montant:m,dev:f.dev})})}
+else if(a==='depense')ask('Nouvelle dépense',[['libelle','Libellé'],['montant','Montant','number'],['dev','Monnaie','select','',[['FC','Franc congolais (FC)'],['USD','Dollar (USD)']]]],d=>{if(!d.libelle.trim()||!(+d.montant>0))return 'Libellé et montant obligatoires.';db.depenses.push({id:id(),date:today(),libelle:d.libelle,montant:+d.montant,dev:d.dev})});
+else if(a==='retrait')ask('Retrait ou dette du personnel',[['nom','Nom de l\'agent'],['type','Type','select','',[['Dette','Dette (à rembourser)'],['Retrait','Retrait (non remboursable)']]],['montant','Montant','number'],['dev','Monnaie','select','',DEV],['motif','Motif (facultatif)']],d=>{if(!d.nom.trim()||!(+d.montant>0))return 'Nom et montant obligatoires.';db.retraits.push({id:id(),date:today(),nom:d.nom.trim(),type:d.type,montant:+d.montant,dev:d.dev,motif:d.motif,rendu:0})});
+else if(a==='rendre'){const r=db.retraits.find(r=>r.id===x),reste=r.montant-r.rendu;ask('Remboursement : '+esc(r.nom)+' ('+r.dev+')',[['m','Montant remboursé','number',reste]],d=>{const m=+d.m;if(!(m>0)||m>reste)return 'Montant entre 0 et '+fmt(reste,r.dev)+'.';r.rendu+=m;db.rembours.push({id:id(),date:today(),rid:r.id,montant:m,dev:r.dev})})}
+else if(a==='copier'){const t=texte(day),fb=()=>ask('Copiez ce rapport',[['t','Rapport','area',t]],()=>{});navigator.clipboard?navigator.clipboard.writeText(t).then(()=>el.textContent='✓ Rapport copié',fb):fb()}
+else if(a==='ph'){ph=el.dataset.id;draw()}
+else if(a==='produit'||a==='modif'){const p=db.produits.find(p=>p.id===x)||{};ask(x?'Modifier le médicament':'Nouveau médicament',[['nom','Nom du médicament','text',p.nom||''],['prix','Prix de vente (unité)','number',p.prix||''],['dev','Monnaie','select','',p.dev==='USD'?[DEV[1],DEV[0]]:DEV],...(x?[]:[['qte','Quantité en stock','number']]),['min','Seuil d\'alerte','number',p.min??10],['exp','Date de péremption','date',p.exp||'']],d=>{if(!d.nom.trim()||!(+d.prix>0))return 'Nom et prix obligatoires.';const v={nom:d.nom,prix:+d.prix,dev:d.dev,min:+d.min,exp:d.exp};x?Object.assign(p,v):db.produits.push({...v,id:id(),qte:+d.qte})})}
+else if(a==='vente'){const dispo=db.produits.filter(p=>p.prix>0&&p.qte>0);if(!dispo.length){ask('Aucun médicament à vendre (ajoutez un prix et du stock)',[],()=>{});return}
+ask('Nouvelle vente',[['m','Cochez les médicaments et indiquez la quantité','meds','',dispo]],d=>{const ch=dispo.map((p,i)=>({p,n:Number(d['mq'+i]),on:d['mc'+i]})).filter(c=>c.on);
+if(!ch.length)return 'Cochez au moins un médicament.';for(const c of ch){if(!Number.isInteger(c.n)||c.n<1)return 'Quantité invalide : '+c.p.nom;if(c.n>c.p.qte)return 'Stock insuffisant : '+c.p.nom+' ('+c.p.qte+').'}
+const grp=id();ch.forEach(({p,n})=>{p.qte-=n;db.ventes.push({id:id(),grp,date:today(),mid:p.id,nom:p.nom,qte:n,pu:p.prix,dev:p.dev})})});
+medCat=dispo;
+$('err').insertAdjacentHTML('beforebegin','<div class="card big" id="tot" style="margin-top:10px"></div>');total()}
+else if(a==='annuler'){const v=db.ventes.find(v=>v.id===x),l=db.ventes.filter(y=>(y.grp||y.id)===(v.grp||v.id));ask('Annuler toute la vente ('+l.map(y=>esc(y.nom)+' × '+y.qte).join(', ')+') ? Touchez Enregistrer pour confirmer.',[],()=>{l.forEach(y=>{const p=db.produits.find(p=>p.id===y.mid);if(p)p.qte+=y.qte});db.ventes=db.ventes.filter(y=>!l.includes(y))})}
+else if(a==='entree'||a==='sortie'){const p=db.produits.find(p=>p.id===x),s=a==='sortie';ask((s?'Sortie : ':'Entrée : ')+esc(p.nom),[['q','Quantité','number']],d=>{const n=+d.q;if(!(n>0))return 'Quantité invalide.';if(s&&n>p.qte)return 'Stock insuffisant ('+p.qte+').';p.qte+=s?-n:n;db.mouvements.push({id:id(),date:today(),type:s?'Sortie':'Entrée',qte:n,nom:p.nom})})}
+else if(a==='export'){const t=JSON.stringify(db);const fallback=()=>ask('Sauvegarde : copiez ce texte',[['t','Texte','area',t]],()=>{});navigator.clipboard?navigator.clipboard.writeText(t).then(()=>el.textContent='✓ Copiée',fallback):fallback()}
+
+});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.dataset.a==='open')e.target.click()});
+document.addEventListener('change',e=>{if(e.target.id==='day'&&e.target.value){day=e.target.value;draw()}});
+document.addEventListener('input',e=>{if(e.target.id==='q'){q=e.target.value;$('res').innerHTML=results()}});
+const nav=$('nav');
+function etat(){const att=Object.values(attente).some(Boolean);
+$('etat').innerHTML=(navigator.onLine?'En ligne':'Hors ligne')+(att?' · envoi en attente':'')+(auth&&auth.currentUser?` · ${owner?'Propriétaire':'Gestionnaire'} · <button type="button" data-a="deconnexion" style="padding:2px 8px;font-size:12px">Quitter</button>`:'')}
+addEventListener('online',etat);addEventListener('offline',etat);
+const message=t=>{nav.hidden=true;$('app').innerHTML=`<div class="card">${t}</div>`};
+function connexion(msg=''){close();nav.hidden=true;$('app').innerHTML=`<form id="login" class="card"><b>Connexion</b><label>Adresse e-mail<input name="email" type="email" required autocomplete="username"></label><label>Mot de passe<input name="mdp" type="password" required autocomplete="current-password"></label><div class="bad">${msg}</div><div class="row"><button class="p w">Se connecter</button></div></form>`;
+$('login').addEventListener('submit',async e=>{e.preventDefault();const f=e.target;try{await A.signInWithEmailAndPassword(auth,f.email.value.trim(),f.mdp.value)}catch(x){connexion(x.code==='auth/network-request-failed'?'Internet est nécessaire pour la première connexion.':'E-mail ou mot de passe incorrect.')}})}
+async function role(u){const k='role-'+u.uid,connu=localStorage.getItem(k);if(connu)return connu;
+for(const [doc,r] of [['proprio','proprio'],['gestion','gestionnaire']]){try{await F.getDocFromServer(F.doc(base,'acces',doc));localStorage.setItem(k,r);return r}catch(e){if(e.code!=='permission-denied')return connu}}
+localStorage.removeItem(k);return null}
+function arreter(){stops.forEach(s=>s());stops=[];pret=false;attente={};COLS.forEach(c=>{db[c]=[];shadow[c]=new Map()})}
+function ecouter(){const recus=new Set();
+stops=COLS.map(c=>F.onSnapshot(F.collection(base,c),{includeMetadataChanges:true},snap=>{const avant=new Map(db[c].map(r=>[String(r.id),r]));
+db[c]=snap.docs.map(d=>{const v=plain(d.data()),o=avant.get(d.id);if(!o)return v;Object.keys(o).forEach(k=>delete o[k]);return Object.assign(o,v)}).sort((a,b)=>a.id-b.id);
+shadow[c]=new Map(db[c].map(r=>[String(r.id),plain(r)]));attente[c]=snap.metadata.hasPendingWrites;recus.add(c);etat();
+if(recus.size===COLS.length){pret=true;nav.hidden=false;if(document.activeElement&&document.activeElement.id==='q'&&$('res'))$('res').innerHTML=results();else draw()}},
+e=>message('Accès impossible aux données ('+esc(e.code)+'). Vérifiez les règles Firebase.')))}
+(async()=>{try{const {firebaseConfig}=await import('./config.js');
+if(!firebaseConfig.apiKey||firebaseConfig.apiKey.startsWith('A_REMPLACER'))return message('Il reste à remplir le fichier <b>config.js</b> avec les informations de votre projet Firebase.');
+const [app,au,fs]=await Promise.all(['app','auth','firestore'].map(m=>import(SDK+'firebase-'+m+'.js')));A=au;F=fs;
+const appli=app.initializeApp(firebaseConfig);auth=A.getAuth(appli);
+base=F.initializeFirestore(appli,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})});
+A.onAuthStateChanged(auth,async u=>{arreter();etat();if(!u)return connexion();message('Chargement des données…');const r=await role(u);
+if(!r)return message(navigator.onLine?'Ce compte n\'a pas accès au centre. <button type="button" data-a="deconnexion">Quitter</button>':'Connectez-vous à internet une première fois.');
+owner=r==='proprio';view='accueil';cur=null;q='';ph='vente';lt='dem';day=today();erreur='';etat();ecouter()});
+}catch(e){message('Démarrage impossible. Ouvrez l\'application une fois avec internet. ('+esc(e.message)+')')}})();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
